@@ -2,12 +2,17 @@
 Invoice Export Workflow
 
 Logs into InvoiceHub, scrapes ALL overdue invoices from the list page,
-then scrapes detail and checks criticality for the first invoice,
+then loops through each invoice to scrape details and check criticality,
 sends email if critical, and outputs a CSV of all invoices.
 
 Graph:
-  [login] -> [scrape-list] -> [scrape-detail] -> [check-critical] -> (yes) -> [send-email] -> [output-csv]
-                                                                   -> (no)  -> [output-csv]
+  [login] -> [scrape-list] -> [loop-invoices] -> [output-csv]
+  
+  Loop body (executed for each invoice):
+  [scrape-row-detail] -> [check-critical] -> (yes) [send-email] -> loop continues
+                                          -> (no)  loop continues
+  
+  The loop accumulates: detailAmounts, detailCustomerNames, detailContactEmails, notifiedFlags
 """
 
 from src.types import (
@@ -15,6 +20,8 @@ from src.types import (
     ConditionalNode,
     ConditionalNodeData,
     InputAction,
+    LoopNode,
+    LoopNodeData,
     OpenAction,
     OutputNode,
     OutputNodeData,
@@ -49,52 +56,59 @@ INVOICE_EXPORT_WORKFLOW = WorkflowDefinition(
             data=WebNodeData(actions=[
                 OpenAction(id="a5", url="{{invoicehubUrl}}/invoices?status=overdue"),
                 ScrapeAllAction(id="a6", xpath="//tbody/tr/td[1]", variable="invoiceNumbers"),
-                ScrapeAllAction(id="a7", xpath="//tbody/tr/td[2]", variable="invoiceAmounts"),
-                ScrapeAllAction(id="a8", xpath="//tbody/tr/td[4]", variable="daysOverdues"),
             ]),
         ),
+        LoopNode(
+            id="loop-invoices",
+            data=LoopNodeData(
+                loop_variable="invoiceNumbers",
+                body_node_id="scrape-row-detail",
+                accumulate=["detailAmount", "detailCustomer", "detailEmail", "notified"],
+            ),
+        ),
         WebNode(
-            id="scrape-detail",
+            id="scrape-row-detail",
             data=WebNodeData(actions=[
                 OpenAction(id="a9", url="{{invoicehubUrl}}/invoices?status=overdue"),
-                ScrapeAction(id="a10", xpath="//tbody/tr[1]/td[2]", variable="invoiceAmount"),
-                ScrapeAction(id="a11", xpath="//tbody/tr[1]/td[4]", variable="daysOverdue"),
-                ClickAction(id="a12", xpath="//tbody/tr[1]/td[1]/a"),
-                ScrapeAction(id="a13", xpath="//div[contains(@class,'customer-name')]", variable="customerName"),
-                ScrapeAction(id="a14", xpath="//div[contains(@class,'customer-email')]", variable="contactEmail"),
+                ScrapeAction(id="a10", xpath="//tbody/tr[{{loopIndex}}]/td[2]", variable="detailAmount"),
+                ScrapeAction(id="a11", xpath="//tbody/tr[{{loopIndex}}]/td[4]", variable="daysOverdue"),
+                ClickAction(id="a12", xpath="//tbody/tr[{{loopIndex}}]/td[1]/a"),
+                ScrapeAction(id="a13", xpath="//div[contains(@class,'customer-name')]", variable="detailCustomer"),
+                ScrapeAction(id="a14", xpath="//div[contains(@class,'customer-email')]", variable="detailEmail"),
             ]),
         ),
         ConditionalNode(
             id="check-critical",
             data=ConditionalNodeData(
-                prompt="Is this invoice critical enough to escalate? The invoice amount is {{invoiceAmount}} and it is {{daysOverdue}} days overdue. Consider it critical if the amount exceeds $5,000 or it is more than 60 days overdue.",
+                prompt="Is this invoice critical enough to escalate? The invoice amount is {{detailAmount}} and it is {{daysOverdue}} days overdue. Consider it critical if the amount exceeds $5,000 or it is more than 60 days overdue.",
                 output_variable="notified",
             ),
         ),
         SendEmailNode(
             id="send-email",
             data=SendEmailNodeData(
-                to="{{contactEmail}}",
+                to="{{detailEmail}}",
                 subject="Overdue Invoice",
-                body="Dear {{customerName}}, your invoice for {{invoiceAmount}} is {{daysOverdue}}. Please remit payment immediately.",
+                body="Dear {{detailCustomer}}, your invoice for {{detailAmount}} is {{daysOverdue}} days overdue. Please remit payment immediately.",
             ),
         ),
         OutputNode(
             id="output-csv",
             data=OutputNodeData(
                 format="csv",
-                columns=["Invoice Number", "Amount", "Days Overdue"],
-                row_variables=["invoiceNumbers", "invoiceAmounts", "daysOverdues"],
+                columns=["Invoice Number", "Amount", "Customer", "Contact Email", "Notified"],
+                row_variables=["invoiceNumbers", "detailAmount", "detailCustomer", "detailEmail", "notified"],
                 output="output",
             ),
         ),
     ],
     edges=[
         WorkflowEdge(id="e1", source="login", target="scrape-list"),
-        WorkflowEdge(id="e2", source="scrape-list", target="scrape-detail"),
-        WorkflowEdge(id="e3", source="scrape-detail", target="check-critical"),
+        WorkflowEdge(id="e2", source="scrape-list", target="loop-invoices"),
+        # Loop body edges (internal to loop execution)
+        WorkflowEdge(id="e3", source="scrape-row-detail", target="check-critical"),
         WorkflowEdge(id="e4", source="check-critical", target="send-email", branch_handle="yes"),
-        WorkflowEdge(id="e5", source="check-critical", target="output-csv", branch_handle="no"),
-        WorkflowEdge(id="e6", source="send-email", target="output-csv"),
+        # After loop completes, go to output
+        WorkflowEdge(id="e5", source="loop-invoices", target="output-csv"),
     ],
 )

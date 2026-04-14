@@ -104,7 +104,21 @@ class OutputNode:
     type: Literal["output"] = "output"
 
 
-WorkflowNode = WebNode | ConditionalNode | SendEmailNode | OutputNode
+@dataclass
+class LoopNodeData:
+    loop_variable: str  # variable name containing the list to iterate over
+    body_node_id: str  # entry point node for the loop body (executed per iteration)
+    accumulate: list[str] = field(default_factory=list)  # variable names to collect across iterations
+
+
+@dataclass
+class LoopNode:
+    id: str
+    data: LoopNodeData
+    type: Literal["loop"] = "loop"
+
+
+WorkflowNode = WebNode | ConditionalNode | SendEmailNode | OutputNode | LoopNode
 
 
 # --- Edges ---
